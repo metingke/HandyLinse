@@ -10,4 +10,6 @@ if ($LASTEXITCODE) { throw "PyInstaller fehlgeschlagen" }
 Copy-Item README.md "$Work\dist\HandyLinse\ANLEITUNG.txt"
 Copy-Item LICENSE "$Work\dist\HandyLinse\LICENSE.txt"
 New-Item -ItemType Directory -Force release | Out-Null
-Compress-Archive "$Work\dist\HandyLinse" release\HandyLinse.zip -Force
+# Python statt Compress-Archive: Windows PowerShell 5.1 schreibt "\" in die Dateinamen.
+& $Python -c "import shutil,sys; shutil.make_archive('release/HandyLinse','zip',sys.argv[1],'HandyLinse')" "$Work\dist"
+if ($LASTEXITCODE) { throw "ZIP fehlgeschlagen" }
