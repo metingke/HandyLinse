@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>HandyLinse</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:#0d0f13;color:#eef1f5;font:16px -apple-system,system-ui,sans-serif;overflow:hidden}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
+#status{position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);max-width:90vw;padding:8px 14px;border-radius:12px;background:#000a;text-align:center}
+#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 16px);display:flex;gap:10px;justify-content:center;padding:0 12px}
+button,select{min-height:48px;padding:0 16px;border:0;border-radius:14px;background:#262b35;color:#fff;font:inherit}
+#start{background:#2f7cf6;font-weight:600}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<div id="status" role="status">Tippe auf „Kamera starten“.</div>
+<div id="bar">
+  <button id="start">Kamera starten</button>
+  <button id="flip" hidden>Kamera wechseln</button>
+  <select id="res" aria-label="Auflösung"><option value="720">720p</option><option value="1080">1080p</option></select>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let facing = 'user', stream, pc, lock, active = false, busy = false, retry;
+const say = t => $('status').textContent = t;
+
+async function openCamera() {
+  // iOS erlaubt nur eine offene Kamera: alte zuerst schließen.
+  stream?.getTracks().forEach(t => t.stop());
+  const h = +$('res').value;
+  stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {
+    facingMode: facing, width: {ideal: h * 16 / 9}, height: {ideal: h}, frameRate: {ideal: 30}}});
+  $('v').srcObject = stream;
+  $('v').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
+  const track = stream.getVideoTracks()[0];
+  track.contentHint = 'motion';
+  return track;
+}
+
+async function connect() {
+  clearTimeout(retry);
+  pc?.close();
+  const me = pc = new RTCPeerConnection();
+  const sender = me.addTrack(stream.getVideoTracks()[0], stream);
+  me.onconnectionstatechange = () => {
+    if (me !== pc) return;
+    if (me.connectionState === 'connected') say('Verbunden. Handy so stehen lassen.');
+    if (['failed', 'disconnected'].includes(me.connectionState)) again();
+  };
+  await me.setLocalDescription(await me.createOffer());
+  await new Promise(done => {
+    if (me.iceGatheringState === 'complete') return done();
+    me.addEventListener('icegatheringstatechange', () => me.iceGatheringState === 'complete' && done());
+    setTimeout(done, 2000);
+  });
+  const r = await fetch('/offer' + location.search, {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({sdp: me.localDescription.sdp})});
+  if (!r.ok) throw new Error(await r.text());
+  await me.setRemoteDescription(await r.json());
+  try {
+    const p = sender.getParameters();
+    if (p.encodings?.length) { p.encodings[0].maxBitrate = 8e6; await sender.setParameters(p); }
+  } catch {}
+}
+
+function again() {
+  if (!active) return;
+  say('Verbindung weg, neuer Versuch …');
+  clearTimeout(retry);
+  retry = setTimeout(() => connect().catch(again), 2000);
+}
+
+async function keepAwake() { try { lock = await navigator.wakeLock?.request('screen'); } catch {} }
+
+async function start() {
+  if (busy) return;
+  busy = true;
+  try {
+    if (!navigator.mediaDevices) throw new Error('Die Seite muss über https:// geöffnet sein.');
+    say('Kamera wird geöffnet …');
+    await openCamera();
+    active = true;
+    $('start').hidden = true; $('flip').hidden = false;
+    keepAwake();
+    say('Verbinde mit dem PC …');
+    await connect().catch(again);
+  } catch (e) {
+    $('start').hidden = false;
+    say(e.name === 'NotAllowedError' ? 'Kamera nicht erlaubt. Seite neu laden und „Erlauben“ wählen.' : 'Fehler: ' + e.message);
+  } finally { busy = false; }
+}
+
+async function change(undo) {
+  if (!active || busy) return;
+  busy = true;
+  try {
+    const track = await openCamera();
+    await pc.getSenders()[0].replaceTrack(track);
+  } catch (e) {
+    say('Fehler: ' + e.message);
+    undo?.();
+  } finally { busy = false; }
+}
+
+$('start').onclick = start;
+$('flip').onclick = () => {
+  const old = facing;
+  facing = old === 'user' ? 'environment' : 'user';
+  change(() => facing = old);
+};
+$('res').onchange = () => change();
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !active) return;
+  keepAwake();
+  if (stream.getVideoTracks()[0].readyState === 'ended') await change();
+  if (pc.connectionState !== 'connected') again();
+});
+</script>
+</body>
+</html>
